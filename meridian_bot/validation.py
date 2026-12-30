@@ -40,6 +40,20 @@ def explicit_readiness(value: str) -> bool:
     )
 
 
+def requests_summary(value: str) -> bool:
+    """Require an explicit booking or application request in the current message."""
+    if re.search(r"\b(?:не|пока не)\s+(?:хочу|нужно|надо|записыва|записывай|оформля|записываюсь)", value, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:хочу|хотел[аи]?\s+бы|прошу|давайте|можно\s+меня)\s+"
+        r"(?:меня\s+)?(?:записаться|записать\s+меня|записать|оформить\s+(?:заявку|обращение|запись)|"
+        r"подготовить\s+(?:сводку|заявку|обращение))\b|"
+        r"\b(?:запишите\s+меня|оформите\s+(?:заявку|обращение|запись)|"
+        r"подготовьте\s+(?:сводку|заявку|обращение))\b|^\s*запишите\s+на\b",
+        value, re.I,
+    ))
+
+
 def field_issue(key: str, value: str) -> str | None:
     """Validate stored values as well as fresh extraction and manual edits."""
     if value.lower().strip(" .") in UNSPECIFIED:

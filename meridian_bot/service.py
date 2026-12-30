@@ -18,20 +18,44 @@ from .domain import (
 from .llm import Gateway, LLMError
 from .privacy import EMERGENCY_REPLY, emergency, redact
 from .storage import Store
-from .validation import DATE_FIELDS, explicit_readiness, field_issue, is_question
+from .validation import DATE_FIELDS, explicit_readiness, field_issue, is_question, requests_summary
 
 ACTIVE_STATUSES = {"collecting", "offered", "prepared", "editing"}
 YES = {"да", "давай", "давайте", "подготовить", "подготовь", "согласен", "согласна"}
 NO = {"нет", "не надо", "не нужно"}
 
 
+def clean_answer(text: str) -> str:
+    # Remove the adjective even when it comes from a knowledge-base example.
+    text = re.sub(r"\bуч[её]бн\w*\b[ \t]*", "", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?:^|(?<=[.!?])\s+)(?:Хотите[, ]+)?(?:я\s+)?(?:могу\s+)?помочь?\s*"
+        r"[^.!?\n]*(?:специалист\w*|менеджер\w*)[^.!?\n]*[?!.]?",
+        "", text, flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(?:^|(?<=[.!?])\s+)(?:Хотите[, ]+)?я\s+помогу\s+сформулировать\s+"
+        r"[^.!?\n]*(?:специалист\w*|менеджер\w*)[^.!?\n]*[?!.]?",
+        "", text, flags=re.IGNORECASE,
+    )
+    return text.strip()
+
+
 def relevant_fields(draft: Draft) -> dict[str, str]:
     fields = dict(FIELDS[Role(draft.role)])
+    if is_test_drive(draft):
+        return {key: fields[key] for key in ("goal", "car", "visit")}
     if draft.role == Role.HR:
         vacancy = draft.fields.get("vacancy", "").lower()
         if "h01" not in vacancy and "продаж" not in vacancy:
             fields.pop("license")
     return fields
+
+
+def is_test_drive(draft: Draft) -> bool:
+    return draft.role == Role.SALES and bool(
+        re.search(r"тест[\s-]*драйв", draft.fields.get("goal", ""), re.IGNORECASE)
+    )
 
 
 def clarification(value: str | None) -> str:
@@ -63,9 +87,11 @@ def action_button(action: str, draft: Draft, label: str) -> Button:
 def summary(draft: Draft) -> Reply:
     role = Role(draft.role)
     person = "[Тестовый кандидат]" if role == Role.HR else "[Тестовый клиент]"
-    lines = [f"Учебная сводка: {LABELS[role]}", person, ""]
+    lines = [f"Сводка: {LABELS[role]}", person, ""]
     for key, label in relevant_fields(draft).items():
         lines.append(f"{label}: {draft.fields.get(key) or 'не указано'}")
+    if is_test_drive(draft):
+        lines.append("Стоимость тест-драйва: бесплатно")
     lines.extend(["", "Время указано по Екатеринбургу, UTC+5.", "", DISCLAIMER])
     return Reply(
         "\n".join(lines),
@@ -190,12 +216,7 @@ class BotService:
         prefix = []
         if command == "/start":
             state.welcomed = True
-            extra = (
-                "\nСохранённые черновики доступны через выбор отдела или /request."
-                if state.drafts
-                else ""
-            )
-            return [Reply(WELCOME + extra)]
+            return [Reply(WELCOME)]
         if command == "/help":
             return [
                 Reply(
@@ -203,7 +224,7 @@ class BotService:
                     "Можно переключать отдел кнопками. /request показывает текущий черновик "
                     "или предлагает подготовить сводку, /cancel отменяет текущую заявку. "
                     "Во время редактирования /back возвращает к черновику. "
-                    "Это учебный бот, реальные контакты и документы не нужны. "
+                    "Реальные контакты и документы не нужны. "
                     "Переписка и черновики сохраняются локально; текст вопросов передаётся модели API. "
                     "Ничего не отправляется сотрудникам."
                 )
@@ -227,7 +248,7 @@ class BotService:
             return [Reply(WELCOME if first else "Здравствуйте! Какой вопрос вас интересует?")]
         if not state.welcomed:
             state.welcomed = True
-            prefix = [Reply("Это учебная демонстрация «Меридиан Драйв» с вымышленными данными.")]
+            prefix = [Reply("Данные компании и предложения вымышлены.")]
         if raw != text:
             prefix.append(
                 Reply(
@@ -336,6 +357,10 @@ class BotService:
                 and len(u.value) <= 400
                 and u.value.strip() in text
             }
+            if route.role == Role.SALES and requests_summary(text) and re.search(
+                r"тест[\s-]*драйв", text, re.IGNORECASE
+            ):
+                updates["goal"] = "тест-драйв"
             if route.role == Role.HR and "schedule" in updates:
                 value = updates["schedule"]
                 if not explicit_readiness(value):
@@ -370,7 +395,7 @@ class BotService:
         )
         replies = prefix[:]
         for route, answer in zip(plan.routes, answers):
-            answer = redact(answer)
+            answer = clean_answer(redact(answer))
             heading = f"{LABELS[route.role]}\n\n" if len(plan.routes) > 1 else ""
             if answer:
                 replies.append(Reply(heading + answer))
@@ -387,7 +412,14 @@ class BotService:
                 continue
             if draft and route.role in state.paused_edits:
                 replies.append(self._edit_offer(draft))
-            elif route.offer_summary and draft and draft.fields and draft.status in ACTIVE_STATUSES:
+            elif (
+                len(plan.routes) == 1
+                and route.offer_summary
+                and requests_summary(text)
+                and draft
+                and draft.fields
+                and draft.status in ACTIVE_STATUSES
+            ):
                 # Application asks for consent; model cannot prepare/finish a request.
                 replies.append(offer(draft))
                 if len(plan.routes) == 1:
@@ -434,7 +466,7 @@ class BotService:
             draft.touch()
             return [
                 Reply(
-                    "Работа с учебной сводкой завершена. Отправка и регистрация обращения не выполнялись."
+                    "Работа со сводкой завершена. Отправка и регистрация обращения не выполнялись."
                 )
             ]
         if action == "resume":

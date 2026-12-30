@@ -171,7 +171,7 @@ async def test_aiogram_update_to_private_reply_and_access_control(tmp_path):
                 }
             )
             await dispatcher.feed_update(bot, update)
-        assert "учебный помощник" in transport.sent[0].text
+        assert "Я помощник" in transport.sent[0].text
         assert transport.sent[0].reply_markup.keyboard[0][0].text == "Подобрать автомобиль"
         assert "участникам тестирования" in transport.sent[-1].text
     finally:

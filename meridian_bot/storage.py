@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -18,8 +19,10 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS sessions (chat_id INTEGER PRIMARY KEY, body TEXT NOT NULL)"
             )
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            yield db
 
     def load(self, chat_id: int) -> Session:
         with self.connect() as db:

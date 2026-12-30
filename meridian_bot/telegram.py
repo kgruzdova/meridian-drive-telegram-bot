@@ -85,7 +85,7 @@ def create_router(service: BotService, settings: Settings) -> Router:
         if message.chat.type != "private":
             return
         if not allowed(message.from_user.id if message.from_user else None):
-            await message.answer("Этот учебный бот доступен только участникам тестирования.")
+            await message.answer("Бот доступен только участникам тестирования.")
             return
         await run_safely(
             message,
@@ -134,7 +134,7 @@ async def polling(bot: Bot, router: Router) -> None:
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Начало и выбор отдела"),
-            BotCommand(command="help", description="Как работает учебный бот"),
+            BotCommand(command="help", description="Как работает бот"),
             BotCommand(command="request", description="Текущий черновик и сводка"),
             BotCommand(command="cancel", description="Отменить текущий черновик"),
             BotCommand(command="back", description="Выйти из редактирования поля"),

@@ -5,8 +5,39 @@ import pytest
 
 from meridian_bot.domain import DISCLAIMER, Draft, EditDecision, FieldUpdate, Role, Route, RoutePlan
 from meridian_bot.llm import LLMError
-from meridian_bot.service import BotService
+from meridian_bot.service import BotService, clean_answer, summary
 from meridian_bot.storage import Store
+
+
+def test_answer_drops_unavailable_specialist_offer():
+    answer = "Список оборудования в базе не указан. Хотите, я помогу сформулировать вопрос специалисту о составе комплектации?"
+    assert clean_answer(answer) == "Список оборудования в базе не указан."
+
+
+def test_test_drive_summary_hides_purchase_fields_without_deleting_them():
+    draft = Draft("sales", {
+        "goal": "тест-драйв", "car": "Norda X6 Family", "visit": "16.01.2027 в 15:00",
+        "budget": "до 2800000 рублей", "trade_in": "есть автомобиль",
+    })
+    result = summary(draft).text
+    assert "Стоимость тест-драйва: бесплатно" in result
+    assert "16.01.2027 в 15:00" in result
+    assert "Бюджет" not in result and "trade-in" not in result
+    assert "Запись не подтверждена" in result
+    assert draft.fields["budget"] == "до 2800000 рублей"
+
+
+async def test_test_drive_request_overrides_previous_purchase_goal(store):
+    state = store.load(10)
+    state.drafts["sales"] = Draft("sales", {"goal": "покупка", "budget": "3 млн"})
+    store.save(10, state)
+    gateway = ScriptedGateway(plan(route(Role.SALES, {"car": "X6"}, offer=True)))
+    app = BotService(store, gateway)
+    offered = await send(app, "Хочу записаться на тест-драйв X6")
+    result = await click(app, offered[-1].buttons[0][0])
+    assert "Стоимость тест-драйва: бесплатно" in result[0].text
+    assert "Бюджет:" not in result[0].text
+    assert store.load(10).drafts["sales"].fields["budget"] == "3 млн"
 
 
 def route(role, updates=None, offer=False, resume=False, query="Вопрос"):
@@ -71,7 +102,8 @@ async def test_start_keeps_existing_drafts(store):
     state.drafts["sales"] = Draft("sales", {"budget": "3 млн"})
     store.save(10, state)
     result = await send(service, "/start")
-    assert "вымышленные" in result[0].text
+    assert "вымышлены" in result[0].text
+    assert "черновик" not in result[0].text.lower()
     assert store.load(10).drafts["sales"].fields["budget"] == "3 млн"
 
 
@@ -80,6 +112,33 @@ async def test_first_question_without_button_and_no_full_form(store):
     result = await send(BotService(store, gateway), "Цена ТО?")
     assert "18 900" in result[-1].text
     assert not store.load(10).drafts
+    assert "учебн" not in result[-1].text.lower()
+
+
+@pytest.mark.parametrize("message", [
+    "Нужен новый семейный кроссовер до 3 млн рублей",
+    "Сколько стоит тест-драйв X6?",
+    "Какие вакансии открыты?",
+    "Можно записаться на ТО в выходные?",
+    "Не хочу записываться, сколько стоит ТО?",
+])
+async def test_ordinary_questions_never_offer_summary_even_if_router_flags_it(store, message):
+    gateway = ScriptedGateway(plan(route(Role.SALES, {"car": "X6"}, offer=True)))
+    result = await send(BotService(store, gateway), message)
+    assert all(not reply.buttons for reply in result)
+    assert store.load(10).pending is None
+
+
+@pytest.mark.parametrize("message", [
+    "Хочу записаться на тест-драйв X6",
+    "Запишите на тест-драйв X6",
+    "Оформите обращение по X6",
+    "Прошу оформить заявку на X6",
+])
+async def test_explicit_request_can_offer_summary(store, message):
+    gateway = ScriptedGateway(plan(route(Role.SALES, {"car": "X6"}, offer=True)))
+    result = await send(BotService(store, gateway), message)
+    assert result[-1].buttons
 
 
 async def test_ambiguous_booking_does_not_create_draft(store):
@@ -138,7 +197,7 @@ async def test_summary_requires_consent_and_is_deterministic(store):
 async def test_text_yes_and_no(store):
     gateway = ScriptedGateway(plan(route(Role.HR, {"vacancy": "H03"}, offer=True)))
     service = BotService(store, gateway)
-    await send(service, "Хочу интервью H03")
+    await send(service, "Хочу записаться на интервью H03")
     result = await send(service, "Нет", "2")
     assert "пока не готовим" in result[0].text
     await send(service, "/request", "3")
@@ -172,7 +231,7 @@ async def test_cancellation_preserves_conversation_and_old_draft(store):
         plan(route(Role.HR, {"vacancy": "H01"})),
     )
     service = BotService(store, gateway)
-    result = await send(service, "H03")
+    result = await send(service, "Оформите обращение по H03")
     cancelled = await click(service, result[-1].buttons[1][0])
     assert "отменён" in cancelled[0].text
     assert store.load(10).drafts["hr"].fields["vacancy"] == "H03"
@@ -414,7 +473,7 @@ async def test_hr_question_is_not_readiness_even_if_router_mislabels_it(store):
         plan(route(Role.HR, {"vacancy": "H03", "schedule": question}, offer=True))
     )
     service = BotService(store, gateway)
-    await send(service, f"H03. {question}")
+    await send(service, f"Оформите обращение по H03. {question}")
     result = await send(service, "Да", "2")
     assert "Готовность к графику и формату: не указано" in result[0].text
     assert f"Вопросы HR: {question}" in result[0].text
@@ -426,7 +485,7 @@ async def test_hr_explicit_readiness_is_kept(store):
         plan(route(Role.HR, {"vacancy": "H03", "schedule": readiness}, offer=True))
     )
     service = BotService(store, gateway)
-    await send(service, f"H03. {readiness}")
+    await send(service, f"Хочу записаться на интервью H03. {readiness}")
     result = await send(service, "Да", "2")
     assert f"Готовность к графику и формату: {readiness}" in result[0].text
 
@@ -461,7 +520,7 @@ async def test_clarification_masks_contacts(store):
 async def test_license_field_not_offered_to_operator(store):
     gateway = ScriptedGateway(plan(route(Role.HR, {"vacancy": "H03"}, offer=True)))
     service = BotService(store, gateway)
-    result = await send(service, "H03")
+    result = await send(service, "Оформите обращение по H03")
     prepared = await click(service, result[-1].buttons[0][0], "2")
     assert "Категория B" not in prepared[0].text
     fields = await click(service, prepared[0].buttons[0][0], "3")

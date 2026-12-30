@@ -131,16 +131,6 @@ class BotService:
         if draft and draft.status in ACTIVE_STATUSES:
             if role in state.paused_edits:
                 return [self._edit_offer(draft)]
-            expect(state, "resume", draft)
-            return [
-                Reply(
-                    f"{LABELS[role]}: есть незавершённый черновик. Продолжить его?",
-                    [
-                        [action_button("resume", draft, "Продолжить черновик")],
-                        [action_button("cancel", draft, "Отменить заявку")],
-                    ],
-                )
-            ]
         return [Reply(f"Выбран отдел «{LABELS[role]}». Что вас интересует?")]
 
     def _request(self, state: Session, role: Role) -> list[Reply]:
@@ -332,16 +322,12 @@ class BotService:
             return prefix + [Reply(clarification(plan.clarification))]
         if len({r.role for r in plan.routes}) != len(plan.routes):
             raise LLMError("Не удалось однозначно определить темы. Уточните ваш вопрос.")
-        old_role = state.active
         clear_pending(state)
-        resume_roles = []
         issues = []
         for route in plan.routes:
             if not route.query.strip() or len(route.query) > self.max_chars:
                 raise LLMError("Не удалось разобрать вопрос. Попробуйте переформулировать.")
             draft = state.drafts.get(route.role)
-            if draft and route.resume and draft.status in ACTIVE_STATUSES:
-                resume_roles.append(route.role)
             updates = {
                 u.key: u.value.strip()
                 for u in route.updates
@@ -401,28 +387,11 @@ class BotService:
                 continue
             if draft and route.role in state.paused_edits:
                 replies.append(self._edit_offer(draft))
-            elif route.role in resume_roles:
-                if len(plan.routes) == 1:
-                    expect(state, "resume", draft)
-                replies.append(
-                    Reply(
-                        f"{LABELS[route.role]}: продолжить сохранённый черновик?",
-                        [
-                            [action_button("resume", draft, "Продолжить черновик")],
-                        ],
-                    )
-                )
             elif route.offer_summary and draft and draft.fields and draft.status in ACTIVE_STATUSES:
                 # Application asks for consent; model cannot prepare/finish a request.
                 replies.append(offer(draft))
                 if len(plan.routes) == 1:
                     expect(state, "prepare", draft)
-            elif old_role != route.role and draft and draft.status in ACTIVE_STATUSES:
-                replies.append(
-                    Reply(
-                        f"В отделе «{LABELS[route.role]}» сохранён черновик. Открыть его можно через /request."
-                    )
-                )
         state.active = plan.routes[-1].role
         if issues:
             role, key, issue = issues[0]

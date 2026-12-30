@@ -104,7 +104,8 @@ async def test_context_switch_return_and_restart(store):
     assert state.active == "sales"
     assert state.drafts["sales"].fields["budget"] == "3 млн"
     assert "budget" not in state.drafts["service"].fields
-    assert "продолжить" in result[-1].text.lower()
+    assert all(not r.buttons for r in result)
+    assert all("черновик" not in r.text.lower() for r in result)
     assert len(state.histories["sales"]) == 4
 
 
@@ -359,7 +360,7 @@ async def test_uncertain_edit_and_failure_do_not_replace_value(store):
     assert store.load(10).editing == ["sales", "car"]
 
 
-async def test_text_resume_uses_same_transition_as_button_after_restart(store):
+async def test_role_selection_keeps_context_without_resume_prompt(store):
     state = store.load(10)
     state.active = "hr"
     state.drafts["hr"] = Draft("hr", {"vacancy": "H03"})
@@ -367,9 +368,10 @@ async def test_text_resume_uses_same_transition_as_button_after_restart(store):
     gateway = ScriptedGateway()
     service = BotService(store, gateway)
     result = await send(service, "Вакансии")
-    assert "Продолжить" in result[-1].text
+    assert all(not r.buttons for r in result)
+    assert store.load(10).pending is None
     restarted = BotService(Store(store.path), gateway)
-    result = await send(restarted, "Да", "2")
+    result = await send(restarted, "/request", "2")
     assert "подготовить сводку" in result[0].text
     assert "продолжить" not in result[0].text.lower()
     result = await send(restarted, "Да", "3")
@@ -397,12 +399,13 @@ async def test_stale_text_consent_is_not_applied(store):
     store.save(10, state)
     service = BotService(store, ScriptedGateway())
     await send(service, "Вакансии")
+    await send(service, "/request", "offer")
     state = store.load(10)
     state.drafts["hr"].touch()
     store.save(10, state)
     result = await send(service, "Да", "2")
     assert "устарело" in result[0].text
-    assert store.load(10).drafts["hr"].status == "collecting"
+    assert store.load(10).drafts["hr"].status == "offered"
 
 
 async def test_hr_question_is_not_readiness_even_if_router_mislabels_it(store):

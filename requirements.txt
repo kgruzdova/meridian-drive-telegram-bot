@@ -1,0 +1,4 @@
+aiogram>=3.26,<4
+openai>=2.20,<3
+python-dotenv>=1,<2
+pydantic>=2.11,<2.15
